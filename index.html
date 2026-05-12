@@ -1,0 +1,908 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>鱼群生态动力学模拟</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #001e36; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; color: white; }
+        #canvas-container { width: 100vw; height: 100vh; }
+        
+        #ui-panel {
+            position: absolute; top: 10px; right: 10px; background: rgba(0, 20, 40, 0.8);
+            padding: 15px; border-radius: 8px; border: 1px solid #005a9e;
+            backdrop-filter: blur(5px); box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+            width: 300px; max-height: 90vh; overflow-y: auto; pointer-events: auto;
+        }
+        h2 { margin: 0 0 10px 0; font-size: 16px; color: #4dc3ff; text-transform: uppercase; letter-spacing: 1px; border-bottom: 1px solid #005a9e; padding-bottom: 5px;}
+        .section-title { font-size: 14px; color: #f1c40f; margin: 15px 0 8px 0; border-bottom: 1px dashed #555; padding-bottom: 3px; }
+        
+        .control-group { margin-bottom: 12px; }
+        label { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; color: #a9cce3;}
+        input[type=range] { width: 100%; cursor: pointer; accent-color: #00a8ff; }
+        
+        #polarization-chart { 
+            width: 100%; height: 60px; margin-top: 10px; 
+            border-radius: 4px; background: rgba(0, 30, 60, 0.5); 
+            border: 1px solid #005a9e; 
+        }
+
+        button {
+            width: 100%; padding: 8px; margin-top: 6px; background: #005a9e; color: white;
+            border: none; border-radius: 4px; cursor: pointer; font-weight: bold; transition: all 0.2s;
+        }
+        button:hover { background: #0078d4; }
+        .btn-toggle { background: #2c3e50; border: 1px solid #5d6d7e; color: #d5d8dc; }
+        .btn-toggle.active-robo { background: #d4ac0d; color: #000; border-color: #f1c40f; box-shadow: 0 0 8px rgba(241,196,15,0.5);}
+        .btn-toggle.active-pred { background: #a93226; color: #fff; border-color: #e74c3c; box-shadow: 0 0 8px rgba(231,76,60,0.5);}
+        .btn-toggle.active-whirl { background: #8e44ad; color: #fff; border-color: #9b59b6; box-shadow: 0 0 8px rgba(155,89,182,0.5);}
+
+        #stats { position: absolute; top: 10px; left: 10px; font-family: monospace; font-size: 12px; color: #00ffcc; text-shadow: 1px 1px 2px black; pointer-events: none; line-height: 1.5;}
+        
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: rgba(0,0,0,0.2); }
+        ::-webkit-scrollbar-thumb { background: #005a9e; border-radius: 3px; }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+    <div id="canvas-container"></div>
+    <div id="stats">
+        系统状态初始化中...
+    </div>
+    
+    <div id="ui-panel">
+        <h2>系统控制台</h2>
+        
+        <div class="control-group">
+            <label><span>对齐权重 (航向)</span> <span id="val-align">1.5</span></label>
+            <input type="range" id="p-align" min="0" max="3" step="0.1" value="1.5">
+        </div>
+        <div class="control-group">
+            <label><span>内聚权重 (聚集)</span> <span id="val-cohesion">0.2</span></label>
+            <input type="range" id="p-cohesion" min="0" max="1" step="0.05" value="0.2">
+        </div>
+        <div class="control-group">
+            <label><span>分离权重 (防撞)</span> <span id="val-separation">2.5</span></label>
+            <input type="range" id="p-separation" min="0" max="5" step="0.1" value="2.5">
+        </div>
+        <div class="control-group">
+            <label><span>个体数量</span> <span id="val-numFish">400</span></label>
+            <input type="range" id="p-numFish" min="50" max="1500" step="50" value="400">
+        </div>
+        <div class="control-group">
+            <label><span>水流扰动强度</span> <span id="val-flow">0.5</span></label>
+            <input type="range" id="p-flow" min="0" max="2" step="0.1" value="0.5">
+        </div>
+
+        <button id="btn-feed">手动投喂 (产生扩散信号)</button>
+        <button id="btn-reset" style="background: #e67e22;">重置生态 (打散重组)</button>
+
+        <div class="section-title">🧪 外部干预实验 (实时切换)</div>
+        <button id="btn-robo" class="btn-toggle">🟡 部署引导机器鱼 (仿生领航)</button>
+        <button id="btn-pred" class="btn-toggle">🔴 投放捕食者 (生存威胁)</button>
+        <button id="btn-whirl" class="btn-toggle">🌪️ 开启深海漩涡 (流场覆写)</button>
+        
+        <canvas id="polarization-chart" width="270" height="60"></canvas>
+    </div>
+
+    <script>
+        const PARAMS = {
+            numFish: 400,
+            bounds: 60, 
+            
+            alignWeight: 1.5,     
+            cohesionWeight: 0.2,  
+            separationWeight: 2.5,
+            
+            perceptionRadius: 30, 
+            blindSpotDot: -0.5,   
+            attentionCapacity: 10,
+            lateralLineDist: 5,   
+            lateralLineForce: 8.0,
+            
+            maxSpeedBase: 0.8,
+            maxForceBase: 0.05,
+            burstCost: 0.00002,
+            coastRecover: 0.000005,
+            waterDrag: 0.96,      
+            
+            flowStrength: 0.5,
+            wakeStrength: 1.2,    
+            wakeLength: 12.0      
+        };
+
+        // Intervention States
+        let isRoboActive = false;
+        let isPredActive = false;
+        let isWhirlActive = false;
+
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x001e36, 0.005);
+
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 50, 180); 
+        camera.lookAt(0, 0, 0);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setClearColor(0x001e36);
+        document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+        const ambientLight = new THREE.AmbientLight(0x404040, 2);
+        scene.add(ambientLight);
+        const dirLight = new THREE.DirectionalLight(0xaaccff, 1.5);
+        dirLight.position.set(0, 100, 50);
+        scene.add(dirLight);
+
+        // Visual Boundaries
+        const boxGeo = new THREE.BoxGeometry(PARAMS.bounds * 2, PARAMS.bounds * 2, PARAMS.bounds * 2);
+        const boxMat = new THREE.MeshBasicMaterial({ color: 0x00a8ff, wireframe: true, transparent: true, opacity: 0.1 });
+        const poolBox = new THREE.Mesh(boxGeo, boxMat);
+        scene.add(poolBox);
+
+        const gridHelper = new THREE.GridHelper(PARAMS.bounds * 2, 20, 0x005a9e, 0x002244);
+        gridHelper.position.y = -PARAMS.bounds;
+        scene.add(gridHelper);
+
+        // RoboFish (Guide)
+        const roboGeo = new THREE.ConeGeometry(3.0, 12.0, 8);
+        roboGeo.rotateX(Math.PI / 2);
+        const roboMat = new THREE.MeshPhongMaterial({ color: 0xf1c40f, emissive: 0xaa8800, shininess: 100 });
+        const roboMesh = new THREE.Mesh(roboGeo, roboMat);
+        roboMesh.visible = false;
+        let roboVelocity = new THREE.Vector3();
+        scene.add(roboMesh);
+
+        // Predator (Shark)
+        const predGeo = new THREE.ConeGeometry(3.5, 15.0, 8);
+        predGeo.rotateX(Math.PI / 2);
+        const predMat = new THREE.MeshPhongMaterial({ color: 0xc0392b, emissive: 0x550000, shininess: 50 });
+        const predMesh = new THREE.Mesh(predGeo, predMat);
+        predMesh.visible = false;
+        let predVelocity = new THREE.Vector3(1,0,0);
+        scene.add(predMesh);
+
+        function randomGaussian(mean = 1, stdev = 0.15) {
+            let u = 1 - Math.random();
+            let v = Math.random();
+            let z = Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
+            return z * stdev + mean;
+        }
+
+        class Fish {
+            constructor() {
+                this.position = new THREE.Vector3(
+                    (Math.random() - 0.5) * PARAMS.bounds,
+                    (Math.random() - 0.5) * PARAMS.bounds,
+                    (Math.random() - 0.5) * PARAMS.bounds
+                );
+                this.velocity = new THREE.Vector3(Math.random()-0.5, Math.random()-0.5, Math.random()-0.5).normalize().multiplyScalar(PARAMS.maxSpeedBase);
+                this.acceleration = new THREE.Vector3();
+
+                // Heterogeneity
+                this.perfTrait = Math.max(0.5, randomGaussian(1.0, 0.2)); 
+                this.boldness = Math.max(0.5, randomGaussian(1.0, 0.2));  
+
+                this.size = this.perfTrait;
+                this.maxSpeed = PARAMS.maxSpeedBase * this.perfTrait;
+                this.maxForce = PARAMS.maxForceBase * this.perfTrait;
+                this.separationRadius = PARAMS.lateralLineDist / this.boldness; 
+
+                // Probabilistic Follow
+                this.followProbability = Math.min(0.95, Math.max(0.2, 1.0 - (this.boldness - 0.5) * 0.6));
+                this.isFollowing = true; 
+                this.wanderTheta = Math.random() * Math.PI * 2;
+                this.wanderPhi = Math.random() * Math.PI;
+
+                this.energy = Math.random(); 
+                this.isBursting = Math.random() > 0.5;
+                this.stateTimer = Math.random() * 60;
+
+                this.hunger = Math.random() * 0.5; 
+                this.surfaceDrive = 0;
+                this.surfaceUrgeTimer = Math.random() * 500;
+
+                this.quaternion = new THREE.Quaternion();
+                let initDir = this.velocity.clone().normalize();
+                this.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), initDir);
+            }
+
+            updateState() {
+                this.hunger = Math.min(1.0, this.hunger + 0.0005);
+                this.surfaceUrgeTimer--;
+                if (this.surfaceUrgeTimer < 0) {
+                    this.surfaceDrive = Math.random(); 
+                    this.surfaceUrgeTimer = 300 + Math.random() * 600;
+                }
+                if (this.position.y > PARAMS.bounds * 0.6) this.surfaceDrive *= 0.95; 
+
+                this.stateTimer--;
+                if (this.isBursting) {
+                    // Non-linear Metabolic Cost
+                    let speedRatio = this.velocity.lengthSq() / (this.maxSpeed * this.maxSpeed);
+                    let dynamicCost = PARAMS.burstCost * (0.2 + 0.8 * speedRatio); 
+                    this.energy -= dynamicCost;
+                    
+                    if (this.energy <= 0 || this.stateTimer < 0) {
+                        this.isBursting = false;
+                        this.stateTimer = 40 + Math.random() * 80; 
+                    }
+                } else {
+                    // Oxygen Debt (Metabolic Asymmetry)
+                    let effort = this.acceleration.lengthSq() / (this.maxForce * this.maxForce);
+                    let dynamicRecover = PARAMS.coastRecover * Math.max(0.0, 1.0 - effort * 8.0);
+                    this.energy += dynamicRecover;
+
+                    if (this.energy >= 1 || this.stateTimer < 0) {
+                        this.isBursting = true;
+                        this.stateTimer = 15 + Math.random() * 30; 
+                        
+                        // Intermittent decision making
+                        this.isFollowing = Math.random() < this.followProbability;
+                        if (!this.isFollowing) {
+                            this.wanderTheta += (Math.random() - 0.5) * Math.PI;
+                            this.wanderPhi += (Math.random() - 0.5) * Math.PI * 0.5;
+                        }
+                    }
+                }
+            }
+        }
+
+        class FoodSignal {
+            constructor(pos) {
+                this.position = pos.clone();
+                this.radius = 1;      
+                this.potency = 1.0;   
+                this.age = 0;
+                this.maxAge = 400;    
+                this.eaten = false; 
+                
+                const geo = new THREE.SphereGeometry(1, 16, 16);
+                const mat = new THREE.MeshBasicMaterial({ color: 0x00ff88, transparent: true, opacity: 0.8, wireframe: true });
+                this.mesh = new THREE.Mesh(geo, mat);
+                this.mesh.position.copy(this.position);
+                scene.add(this.mesh);
+            }
+            
+            update() {
+                if (this.eaten) return true; 
+                this.age++;
+                this.radius += 0.5; 
+                this.potency = 1.0 - (this.age / this.maxAge);
+                this.mesh.scale.setScalar(this.radius);
+                this.mesh.material.opacity = this.potency * 0.5;
+                return this.age > this.maxAge; 
+            }
+            
+            destroy() {
+                scene.remove(this.mesh);
+                this.mesh.geometry.dispose();
+                this.mesh.material.dispose();
+            }
+        }
+
+        const fishGeo = new THREE.ConeGeometry(1.6, 7.0, 8);
+        fishGeo.rotateX(Math.PI / 2); 
+        fishGeo.scale(0.6, 1, 1);     
+
+        const fishMat = new THREE.MeshPhongMaterial({ color: 0x00a8ff, shininess: 80, specular: 0xffffff });
+
+        let fishMesh;
+        let fishes = [];
+        const dummy = new THREE.Object3D();
+        const colorObj = new THREE.Color();
+
+        function initSwarm() {
+            if (fishMesh) { scene.remove(fishMesh); fishMesh.dispose(); }
+            
+            // Allow dynamic quantity adjustment without wiping out current positions unless forced
+            if (PARAMS.numFish > fishes.length) {
+                for (let i = fishes.length; i < PARAMS.numFish; i++) fishes.push(new Fish());
+            } else if (PARAMS.numFish < fishes.length) {
+                fishes.splice(PARAMS.numFish);
+            }
+
+            fishMesh = new THREE.InstancedMesh(fishGeo, fishMat, PARAMS.numFish);
+            fishMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+            
+            fishMesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(PARAMS.numFish * 3), 3);
+            const defaultColor = new THREE.Color(0x00a8ff);
+            for(let i = 0; i < PARAMS.numFish; i++) fishMesh.setColorAt(i, defaultColor);
+            fishMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+            fishMesh.frustumCulled = false; 
+            
+            scene.add(fishMesh);
+        }
+
+        let foodSignals = [];
+        const chartCanvas = document.getElementById('polarization-chart');
+        const chartCtx = chartCanvas.getContext('2d');
+        const historyLength = 120;
+        let polarizationHistory = new Array(historyLength).fill(0);
+
+        function drawPolarizationChart() {
+            chartCtx.clearRect(0, 0, chartCanvas.width, chartCanvas.height);
+            chartCtx.strokeStyle = 'rgba(0, 90, 158, 0.3)';
+            chartCtx.lineWidth = 1;
+            chartCtx.beginPath();
+            [0.25, 0.5, 0.75].forEach(y => {
+                let yPos = chartCanvas.height * (1 - y);
+                chartCtx.moveTo(0, yPos); chartCtx.lineTo(chartCanvas.width, yPos);
+            });
+            chartCtx.stroke();
+
+            chartCtx.strokeStyle = '#00ffcc'; 
+            chartCtx.lineWidth = 2;
+            chartCtx.beginPath();
+            for (let i = 0; i < historyLength; i++) {
+                let x = (i / (historyLength - 1)) * chartCanvas.width;
+                let y = chartCanvas.height * (1 - polarizationHistory[i]); 
+                if (i === 0) chartCtx.moveTo(x, y); else chartCtx.lineTo(x, y);
+            }
+            chartCtx.stroke();
+            
+            chartCtx.lineTo(chartCanvas.width, chartCanvas.height);
+            chartCtx.lineTo(0, chartCanvas.height);
+            chartCtx.closePath();
+            let gradient = chartCtx.createLinearGradient(0, 0, 0, chartCanvas.height);
+            gradient.addColorStop(0, 'rgba(0, 255, 204, 0.4)'); 
+            gradient.addColorStop(1, 'rgba(0, 255, 204, 0.0)'); 
+            chartCtx.fillStyle = gradient;
+            chartCtx.fill();
+
+            chartCtx.fillStyle = 'rgba(255,255,255,0.7)';
+            chartCtx.font = '10px sans-serif';
+            chartCtx.fillText('100%', 2, 10);
+            chartCtx.fillText('0%', 2, chartCanvas.height - 2);
+        }
+
+        function updateInterventions(time) {
+            // Intervention 1: Biomimetic Robo-Leader
+            if (isRoboActive) {
+                // 修复1：使用物理转向动力学代替纯数学绝对覆盖，消除速度广播与实际位移的断层！
+                // 使鱼群能够在不引起严重超调震荡的情况下，稳稳进入尾流滑流区
+                let speed = PARAMS.maxSpeedBase * 0.9;
+                let targetPos = new THREE.Vector3(
+                    PARAMS.bounds * 0.7 * Math.sin(time * 0.8),
+                    PARAMS.bounds * 0.2 * Math.sin(time * 0.5),
+                    PARAMS.bounds * 0.6 * Math.sin(time * 1.1)
+                );
+                let desired = targetPos.sub(roboMesh.position).normalize().multiplyScalar(speed);
+                let steer = desired.sub(roboVelocity).clampLength(0, PARAMS.maxForceBase * 1.5);
+                roboVelocity.add(steer).clampLength(0, speed);
+                roboMesh.position.add(roboVelocity);
+                
+                if(roboVelocity.lengthSq() > 0.001) {
+                    roboMesh.quaternion.slerp(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,0,1), roboVelocity.clone().normalize()), 0.15);
+                }
+            }
+
+            // Intervention 2: Predator Shark
+            if (isPredActive && fishes.length > 0) {
+                let closestDist = Infinity;
+                let targetPos = new THREE.Vector3();
+                for(let f of fishes) {
+                    let d = f.position.distanceToSquared(predMesh.position);
+                    if(d < closestDist) { closestDist = d; targetPos.copy(f.position); }
+                }
+                
+                let desired = targetPos.sub(predMesh.position).normalize().multiplyScalar(PARAMS.maxSpeedBase * 1.5);
+                let steer = desired.sub(predVelocity).clampLength(0, PARAMS.maxForceBase * 2.0);
+                predVelocity.add(steer);
+
+                // Predator Boundary Avoidance
+                const margin = PARAMS.bounds * 0.8;
+                if(predMesh.position.x > margin) predVelocity.x -= 0.1;
+                if(predMesh.position.x < -margin) predVelocity.x += 0.1;
+                if(predMesh.position.y > margin) predVelocity.y -= 0.1;
+                if(predMesh.position.y < -margin) predVelocity.y += 0.1;
+                if(predMesh.position.z > margin) predVelocity.z -= 0.1;
+                if(predMesh.position.z < -margin) predVelocity.z += 0.1;
+
+                predVelocity.clampLength(0, PARAMS.maxSpeedBase * 1.5);
+                predMesh.position.add(predVelocity);
+                if(predVelocity.lengthSq() > 0.001) {
+                    predMesh.quaternion.slerp(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,0,1), predVelocity.clone().normalize()), 0.15);
+                }
+            }
+        }
+
+        const _vel = new THREE.Vector3();
+        const _steer = new THREE.Vector3();
+        const _diff = new THREE.Vector3();
+
+        function applyPhysics() {
+            let surfaceFishCount = 0;
+            let activePolarizationCount = 0; 
+            const time = Date.now() * 0.001;
+            let sumDir = new THREE.Vector3(); 
+
+            let centerOfMass = new THREE.Vector3();
+            for (let i = 0; i < PARAMS.numFish; i++) {
+                centerOfMass.add(fishes[i].position);
+            }
+            if (PARAMS.numFish > 0) centerOfMass.divideScalar(PARAMS.numFish);
+
+            let angularMomentum = new THREE.Vector3(); 
+            let totalRadius = 0;                       
+
+            updateInterventions(time);
+
+            for (let i = 0; i < PARAMS.numFish; i++) {
+                let fish = fishes[i];
+                fish.updateState();
+                fish.acceleration.set(0, 0, 0);
+
+                let bestWakePull = new THREE.Vector3();
+                let maxWakeForceSq = 0;
+                let bestPanicEvade = new THREE.Vector3();
+                let maxPanicForceSq = 0;
+                let totalTurbulence = new THREE.Vector3();
+
+                // Food Attraction
+                let bestFood = null;
+                let maxAttraction = 0;
+                if (fish.hunger > 0.3 && foodSignals.length > 0) {
+                    for (let food of foodSignals) {
+                        let dist = fish.position.distanceTo(food.position);
+                        if (dist < food.radius) { 
+                            let attraction = food.potency / Math.max(1, dist);
+                            if (attraction > maxAttraction) { maxAttraction = attraction; bestFood = food; }
+                        }
+                    }
+                }
+
+                // Dynamic Tunnel Vision
+                let speedRatio = Math.sqrt(fish.velocity.lengthSq()) / fish.maxSpeed;
+                let dynBlindSpot = THREE.MathUtils.lerp(PARAMS.blindSpotDot, 0.2, speedRatio); 
+                let dynPerceptionRadius = PARAMS.perceptionRadius * (1.0 + speedRatio * 0.4);
+                let dynPerceptionSq = dynPerceptionRadius * dynPerceptionRadius;
+
+                let neighbors = [];
+                
+                // Perception loop
+                for (let j = 0; j < PARAMS.numFish; j++) {
+                    if (i === j) continue;
+                    let other = fishes[j];
+                    let offsetVec = fish.position.clone().sub(other.position);
+                    let distSq = offsetVec.lengthSq();
+                    
+                    if (distSq > 0.001 && distSq < dynPerceptionSq) {
+                        let dist = Math.sqrt(distSq);
+                        let normOffset = offsetVec.clone().normalize(); 
+                        
+                        // Ultimate Lateral Line System Fix
+                        if (dist < fish.separationRadius) {
+                            let relVel = other.velocity.clone().sub(fish.velocity); 
+                            if (relVel.dot(offsetVec) > 0) { 
+                                let evadeForce = PARAMS.lateralLineForce * (1 - dist/fish.separationRadius);
+                                let panicEvade = offsetVec.clone().normalize().multiplyScalar(evadeForce);
+                                if (panicEvade.lengthSq() > maxPanicForceSq) {
+                                    maxPanicForceSq = panicEvade.lengthSq();
+                                    bestPanicEvade.copy(panicEvade);
+                                }
+                            }
+                        }
+
+                        // Kármán Vortex Street & Slipstream
+                        if (other.isBursting && other.velocity.lengthSq() > 0.001 && dist < PARAMS.wakeLength) {
+                            let otherDir = other.velocity.clone().normalize();
+                            let forwardDot = normOffset.dot(otherDir); 
+                            
+                            if (forwardDot < -0.7 && fish.velocity.dot(other.velocity) > 0) {
+                                let parallelLen = forwardDot * dist; 
+                                let centerLinePos = other.position.clone().add(otherDir.clone().multiplyScalar(parallelLen));
+                                let lateralVec = fish.position.clone().sub(centerLinePos);
+                                let lateralOffset = lateralVec.length();
+
+                                if (lateralOffset < 1.0) { 
+                                    let pullForce = PARAMS.wakeStrength * (1.0 - dist / PARAMS.wakeLength) * fish.maxForce;
+                                    let wakePull = otherDir.clone().multiplyScalar(pullForce);
+                                    if (wakePull.lengthSq() > maxWakeForceSq) {
+                                        maxWakeForceSq = wakePull.lengthSq();
+                                        bestWakePull.copy(wakePull);
+                                    }
+                                    fish.energy = Math.min(1.0, fish.energy + 0.002);
+                                } else if (lateralOffset < 3.5) { 
+                                    if (lateralOffset > 0.001) {
+                                        lateralVec.normalize();
+                                        let turbMag = PARAMS.wakeStrength * 0.7 * (1.0 - dist / PARAMS.wakeLength) * fish.maxForce;
+                                        totalTurbulence.add(lateralVec.multiplyScalar(turbMag));
+                                    }
+                                }
+                            }
+                        }
+
+                        if (fish.velocity.lengthSq() > 0.001) {
+                            _vel.copy(fish.velocity).normalize();
+                            if (_vel.dot(normOffset.clone().negate()) > dynBlindSpot) { 
+                                neighbors.push({ idx: j, distSq: distSq });
+                            }
+                        }
+                    }
+                }
+                
+                // Intervention 2: Predator Panic Response
+                if (isPredActive) {
+                    let dSq = fish.position.distanceToSquared(predMesh.position);
+                    if (dSq < dynPerceptionSq * 1.5) {
+                        let d = Math.sqrt(dSq);
+                        let predEvade = fish.position.clone().sub(predMesh.position).normalize();
+                        predEvade.multiplyScalar( (1.0 - d/(dynPerceptionRadius*1.5)) * PARAMS.lateralLineForce * 3.0 );
+                        bestPanicEvade.add(predEvade);
+                        maxPanicForceSq = Math.max(maxPanicForceSq, predEvade.lengthSq());
+                    }
+                }
+
+                fish.acceleration.add(bestPanicEvade);
+                fish.acceleration.add(bestWakePull);
+                fish.acceleration.add(totalTurbulence);
+
+                neighbors.sort((a, b) => a.distSq - b.distSq);
+                let activeNeighbors = neighbors.slice(0, PARAMS.attentionCapacity);
+
+                let align = new THREE.Vector3();
+                let cohesion = new THREE.Vector3();
+                let separation = new THREE.Vector3();
+                let count = activeNeighbors.length;
+                let totalSocialWeight = 0;
+
+                // 修复3：将机器鱼感知与 count 彻底解耦，防止因脱队(count=0)导致落单鱼对灯塔“选择性失明”
+                let hasSocial = (count > 0 || isRoboActive);
+
+                if (hasSocial) {
+                    if (count > 0) {
+                        for (let item of activeNeighbors) {
+                            let other = fishes[item.idx];
+                            let distSq = item.distSq;
+                            let dist = Math.sqrt(distSq);
+
+                            let sizeRatio = other.perfTrait / fish.perfTrait;
+                            let domWeight = (1.0 / (dist + 1.0)) * Math.pow(sizeRatio, 2.0);
+                            totalSocialWeight += domWeight;
+
+                            if (other.velocity.lengthSq() > 0.001) align.add(other.velocity.clone().normalize().multiplyScalar(domWeight));
+                            cohesion.add(other.position.clone().multiplyScalar(domWeight));
+
+                            _diff.subVectors(fish.position, other.position);
+                            let sepForce = _diff.clone().normalize().divideScalar(distSq + 0.01); 
+                            separation.add(sepForce);
+                        }
+                    }
+
+                    // Biomimetic Robo-Leader Intervention
+                    if (isRoboActive) {
+                        let dSq = fish.position.distanceToSquared(roboMesh.position);
+                        if (dSq < dynPerceptionSq * 6.25) { 
+                            let d = Math.sqrt(dSq);
+                            let domWeight = (1.0 / (d + 1.0)) * 30.0; 
+                            totalSocialWeight += domWeight;
+                            
+                            if (roboVelocity.lengthSq() > 0.001) align.add(roboVelocity.clone().normalize().multiplyScalar(domWeight * 1.5));
+                            cohesion.add(roboMesh.position.clone().multiplyScalar(domWeight * 0.8));
+
+                            // 修复2：平滑柔化防穿模力场，消除绝对界限的“空气墙硬弹簧”，允许群落以丝滑的紧致度簇拥在侧后方
+                            let evadeRadius = fish.separationRadius * 2.5;
+                            if (d < evadeRadius) {
+                                let evadeForce = (1.0 - d / evadeRadius) * PARAMS.lateralLineForce * 1.5;
+                                let evade = fish.position.clone().sub(roboMesh.position).normalize();
+                                fish.acceleration.add(evade.multiplyScalar(evadeForce));
+                            }
+                        }
+                    }
+
+                    let socialFocus = bestFood !== null ? 0.1 : 1.0; 
+                    let survivalOverride = 1.0;
+                    let sepMag = separation.length();
+                    if (sepMag > 0.1) survivalOverride = Math.max(0.05, 1.0 - (sepMag / fish.maxForce)); 
+
+                    let currentAlignWeight = (fish.isFollowing ? PARAMS.alignWeight : PARAMS.alignWeight * 0.1) * socialFocus * survivalOverride;
+                    let currentCohesionWeight = (fish.isFollowing ? PARAMS.cohesionWeight : PARAMS.cohesionWeight * 0.05) * socialFocus * survivalOverride;
+
+                    if (totalSocialWeight > 0) {
+                        align.divideScalar(totalSocialWeight);
+                        if (align.lengthSq() > 0.0001) {
+                            align.normalize().multiplyScalar(fish.maxSpeed).sub(fish.velocity).clampLength(0, fish.maxForce);
+                            fish.acceleration.add(align.multiplyScalar(currentAlignWeight));
+                        }
+                        
+                        cohesion.divideScalar(totalSocialWeight).sub(fish.position);
+                        if (cohesion.lengthSq() > 0.0001) {
+                            cohesion.normalize().multiplyScalar(fish.maxSpeed).sub(fish.velocity).clampLength(0, fish.maxForce);
+                            fish.acceleration.add(cohesion.multiplyScalar(currentCohesionWeight));
+                        }
+                    }
+                    
+                    if (separation.lengthSq() > 0.0001) {
+                        separation.normalize().multiplyScalar(fish.maxSpeed).sub(fish.velocity).clampLength(0, fish.maxForce);
+                        fish.acceleration.add(separation.multiplyScalar(PARAMS.separationWeight));
+                    }
+                }
+
+                // Correlated Random Walk
+                if (!fish.isFollowing) {
+                    fish.wanderTheta += (Math.random() - 0.5) * 0.15;
+                    fish.wanderPhi += (Math.random() - 0.5) * 0.05;
+                    fish.wanderPhi = Math.max(Math.PI*0.3, Math.min(Math.PI*0.7, fish.wanderPhi)); 
+                    
+                    let wanderForce = new THREE.Vector3(
+                        Math.sin(fish.wanderPhi) * Math.cos(fish.wanderTheta),
+                        Math.cos(fish.wanderPhi) * 0.5, 
+                        Math.sin(fish.wanderPhi) * Math.sin(fish.wanderTheta)
+                    ).multiplyScalar(fish.maxForce * 0.6);
+                    fish.acceleration.add(wanderForce);
+                }
+
+                if (fish.surfaceDrive > 0.5) {
+                    let surfaceTarget = new THREE.Vector3(fish.position.x, PARAMS.bounds, fish.position.z);
+                    _steer.subVectors(surfaceTarget, fish.position);
+                    if (_steer.lengthSq() > 0.0001) { 
+                        _steer.normalize().multiplyScalar(fish.maxSpeed).sub(fish.velocity).clampLength(0, fish.maxForce * fish.surfaceDrive);
+                        fish.acceleration.add(_steer.multiplyScalar(1.5));
+                    }
+                }
+
+                if (bestFood) {
+                    _steer.subVectors(bestFood.position, fish.position);
+                    if (_steer.lengthSq() > 0.0001) {
+                        _steer.normalize().multiplyScalar(fish.maxSpeed).sub(fish.velocity).clampLength(0, fish.maxForce);
+                        fish.acceleration.add(_steer.multiplyScalar(fish.hunger * 3.0)); 
+                    }
+                    if (fish.position.distanceTo(bestFood.position) < 5 && !bestFood.eaten) {
+                        fish.hunger = 0; fish.energy = 1.0; bestFood.eaten = true; 
+                    }
+                }
+
+                if (!bestFood && fish.surfaceDrive < 0.1) {
+                    fish.acceleration.y -= fish.velocity.y * 0.05; 
+                }
+
+                // Intervention 3: Environmental Flow Override
+                let flowForce = new THREE.Vector3();
+                if (isWhirlActive) {
+                    let tangential = new THREE.Vector3(-fish.position.z, 0, fish.position.x).normalize();
+                    let inward = new THREE.Vector3(-fish.position.x, -fish.position.y * 0.5, -fish.position.z).normalize();
+                    flowForce.copy(tangential.multiplyScalar(2.5)).add(inward.multiplyScalar(0.5)).multiplyScalar(PARAMS.flowStrength);
+                } else {
+                    let flowX = Math.sin(fish.position.y * 0.05 + time) * 0.2;
+                    let flowY = Math.sin(fish.position.z * 0.05 + time * 0.8) * 0.15; 
+                    let flowZ = Math.cos(fish.position.x * 0.05 + time) * 0.2;
+                    flowForce.set(flowX, flowY, flowZ).multiplyScalar(PARAMS.flowStrength);
+                }
+                fish.acceleration.add(flowForce);
+
+                const margin = PARAMS.bounds * 0.65; 
+                let needsAvoidance = false;
+                let desiredVel = fish.velocity.clone();
+                let urgency = 0; 
+
+                if (fish.position.x > margin && fish.velocity.x > -0.01) {
+                    let p = (fish.position.x - margin) / (PARAMS.bounds - margin);
+                    urgency = Math.max(urgency, p); desiredVel.x -= p * fish.maxSpeed * 3.0; needsAvoidance = true;
+                } else if (fish.position.x < -margin && fish.velocity.x < 0.01) {
+                    let p = (-margin - fish.position.x) / (PARAMS.bounds - margin);
+                    urgency = Math.max(urgency, p); desiredVel.x += p * fish.maxSpeed * 3.0; needsAvoidance = true;
+                }
+                if (fish.position.y > margin && fish.velocity.y > -0.01) {
+                    let p = (fish.position.y - margin) / (PARAMS.bounds - margin);
+                    urgency = Math.max(urgency, p); desiredVel.y -= p * fish.maxSpeed * 3.0; needsAvoidance = true;
+                } else if (fish.position.y < -margin && fish.velocity.y < 0.01) {
+                    let p = (-margin - fish.position.y) / (PARAMS.bounds - margin);
+                    urgency = Math.max(urgency, p); desiredVel.y += p * fish.maxSpeed * 3.0; needsAvoidance = true;
+                }
+                if (fish.position.z > margin && fish.velocity.z > -0.01) {
+                    let p = (fish.position.z - margin) / (PARAMS.bounds - margin);
+                    urgency = Math.max(urgency, p); desiredVel.z -= p * fish.maxSpeed * 3.0; needsAvoidance = true;
+                } else if (fish.position.z < -margin && fish.velocity.z < 0.01) {
+                    let p = (-margin - fish.position.z) / (PARAMS.bounds - margin);
+                    urgency = Math.max(urgency, p); desiredVel.z += p * fish.maxSpeed * 3.0; needsAvoidance = true;
+                }
+
+                if (needsAvoidance) {
+                    desiredVel.normalize().multiplyScalar(fish.maxSpeed);
+                    let steer = desiredVel.sub(fish.velocity);
+                    steer.clampLength(0, fish.maxForce * (1.0 + urgency * 10.0));
+                    fish.acceleration.add(steer);
+                }
+
+                let foodUrgency = (bestFood && fish.hunger > 0.3) ? true : false;
+                if (!fish.isBursting && fish.energy > 0.05 && (maxPanicForceSq > 0.001 || urgency > 0.4 || foodUrgency)) {
+                    fish.isBursting = true;
+                    fish.stateTimer = 10 + Math.random() * 15; 
+                }
+
+                if (fish.velocity.lengthSq() > 0.01 && fish.acceleration.lengthSq() > 0.0001) {
+                    let turnDot = fish.velocity.clone().normalize().dot(fish.acceleration.clone().normalize());
+                    if (turnDot < 0) { 
+                        let speedRatioCalc = Math.sqrt(fish.velocity.lengthSq()) / fish.maxSpeed;
+                        let dragFactor = 1.0 - (0.05 * speedRatioCalc); 
+                        fish.velocity.multiplyScalar(dragFactor); 
+                    }
+                }
+
+                if (fish.velocity.lengthSq() > 0.001) {
+                    let forward = fish.velocity.clone().normalize();
+                    let thrustMag = fish.acceleration.dot(forward); 
+                    let lateralDir = fish.acceleration.clone().sub(forward.clone().multiplyScalar(thrustMag));
+                    
+                    let isEmergency = (maxPanicForceSq > 0.001 || urgency > 0.4);
+                    let maxLateral = fish.maxForce * (isEmergency ? 5.0 : 1.5); 
+                    
+                    if (lateralDir.lengthSq() > maxLateral * maxLateral) {
+                        lateralDir.normalize().multiplyScalar(maxLateral);
+                    }
+                    fish.acceleration.copy(forward.multiplyScalar(thrustMag).add(lateralDir));
+                }
+
+                if (!fish.isBursting) fish.acceleration.multiplyScalar(0.2); 
+                fish.velocity.add(fish.acceleration);
+
+                if (fish.isBursting) fish.velocity.clampLength(0, fish.maxSpeed);
+                else { fish.velocity.clampLength(0, fish.maxSpeed); fish.velocity.multiplyScalar(PARAMS.waterDrag); }
+                
+                fish.position.add(fish.velocity);
+
+                const limit = PARAMS.bounds;
+                const dampen = 0.5; 
+                if (fish.position.x > limit) { fish.position.x = limit; if(fish.velocity.x > 0) fish.velocity.x *= dampen; }
+                if (fish.position.x < -limit) { fish.position.x = -limit; if(fish.velocity.x < 0) fish.velocity.x *= dampen; }
+                if (fish.position.y > limit) { fish.position.y = limit; if(fish.velocity.y > 0) fish.velocity.y *= dampen; }
+                if (fish.position.y < -limit) { fish.position.y = -limit; if(fish.velocity.y < 0) fish.velocity.y *= dampen; }
+                if (fish.position.z > limit) { fish.position.z = limit; if(fish.velocity.z > 0) fish.velocity.z *= dampen; }
+                if (fish.position.z < -limit) { fish.position.z = -limit; if(fish.velocity.z < 0) fish.velocity.z *= dampen; }
+
+                if (isNaN(fish.position.x) || !isFinite(fish.position.x) || isNaN(fish.velocity.x) || !isFinite(fish.velocity.x)) {
+                    fish.position.set(0, 0, 0); 
+                    fish.velocity.set(Math.random()-0.5, Math.random()-0.5, Math.random()-0.5).normalize().multiplyScalar(PARAMS.maxSpeedBase);
+                    fish.acceleration.set(0, 0, 0);
+                }
+
+                dummy.position.copy(fish.position);
+                
+                if (fish.velocity.lengthSq() > 0.001) {
+                    let dir = fish.velocity.clone().normalize();
+                    let targetQuat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
+
+                    let right = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 1, 0)).normalize();
+                    if (right.lengthSq() > 0.001) { 
+                        let turnIntensity = fish.acceleration.dot(right);
+                        let bankAngle = turnIntensity * -25.0; 
+                        bankAngle = THREE.MathUtils.clamp(bankAngle, -Math.PI/2.5, Math.PI/2.5);
+
+                        let rollQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), bankAngle);
+                        targetQuat.multiply(rollQuat);
+                    }
+
+                    fish.quaternion.slerp(targetQuat, 0.1); 
+                    dummy.quaternion.copy(fish.quaternion);
+                }
+                
+                dummy.scale.setScalar(fish.size);
+                dummy.updateMatrix();
+                fishMesh.setMatrixAt(i, dummy.matrix);
+
+                let h, s, l;
+                if (fish.isBursting) { h = 0.55; s = 0.9; l = 0.6; } 
+                else { h = 0.60; s = 0.6; l = 0.3; }
+                if (fish.hunger > 0.6) { h = THREE.MathUtils.lerp(h, 0.05, (fish.hunger - 0.6) / 0.4); s = 0.8; }
+
+                colorObj.setHSL(h, s, l);
+                fishMesh.setColorAt(i, colorObj);
+
+                if (fish.position.y > PARAMS.bounds * 0.7) surfaceFishCount++;
+                
+                if (fish.isBursting && fish.velocity.lengthSq() > 0.001) {
+                    let vNorm = fish.velocity.clone().normalize();
+                    sumDir.add(vNorm);
+                    activePolarizationCount++;
+
+                    let rVec = fish.position.clone().sub(centerOfMass);
+                    if (rVec.lengthSq() > 0.001) {
+                        let rNorm = rVec.normalize();
+                        angularMomentum.add(new THREE.Vector3().crossVectors(rNorm, vNorm));
+                    }
+                }
+                
+                totalRadius += fish.position.distanceTo(centerOfMass);
+            }
+
+            fishMesh.instanceMatrix.needsUpdate = true;
+            fishMesh.instanceColor.needsUpdate = true;
+
+            let surfaceRatio = surfaceFishCount / PARAMS.numFish;
+            let polarization = activePolarizationCount > 0 ? (sumDir.length() / activePolarizationCount) : 0; 
+            
+            let millingDegree = activePolarizationCount > 0 ? (angularMomentum.length() / activePolarizationCount) : 0;
+            let avgDispersion = PARAMS.numFish > 0 ? (totalRadius / PARAMS.numFish) : 0;
+
+            polarizationHistory.push(polarization);
+            polarizationHistory.shift(); 
+            drawPolarizationChart();
+
+            document.getElementById('stats').innerHTML = `
+                模型状态: 在线运算中<br>
+                个体数量: ${PARAMS.numFish}<br>
+                水面聚集度: ${(surfaceRatio*100).toFixed(1)}%<br>
+                群落极化度 (一致性): ${(polarization*100).toFixed(1)}%<br>
+                群落涡旋度 (绕核性): ${(millingDegree*100).toFixed(1)}%<br>
+                空间离散度 (群半径): ${avgDispersion.toFixed(1)} m
+                ${isRoboActive ? '<br><span style="color:#f1c40f">⚠️ 机器鱼引导中</span>' : ''}
+                ${isPredActive ? '<br><span style="color:#e74c3c">⚠️ 捕食者狩猎中</span>' : ''}
+                ${isWhirlActive ? '<br><span style="color:#9b59b6">⚠️ 深海漩涡激荡</span>' : ''}
+            `;
+
+            for (let i = foodSignals.length - 1; i >= 0; i--) {
+                if (foodSignals[i].update()) { foodSignals[i].destroy(); foodSignals.splice(i, 1); }
+            }
+        }
+
+        function spawnFood() {
+            let pos = new THREE.Vector3((Math.random()-0.5)*PARAMS.bounds, PARAMS.bounds*0.8, (Math.random()-0.5)*PARAMS.bounds);
+            foodSignals.push(new FoodSignal(pos));
+        }
+
+        initSwarm();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            applyPhysics();
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            const w = Math.max(1, window.innerWidth);
+            const h = Math.max(1, window.innerHeight);
+            camera.aspect = w / h; camera.updateProjectionMatrix(); renderer.setSize(w, h);
+        });
+
+        const bindSlider = (id, paramKey, callback = null) => {
+            const el = document.getElementById(`p-${id}`);
+            const valEl = document.getElementById(`val-${id}`);
+            if(!el) return;
+            el.addEventListener('input', (e) => { 
+                PARAMS[paramKey] = parseFloat(e.target.value); 
+                valEl.innerText = e.target.value; 
+                if(callback) callback();
+            });
+        };
+
+        bindSlider('align', 'alignWeight');
+        bindSlider('cohesion', 'cohesionWeight');
+        bindSlider('separation', 'separationWeight');
+        bindSlider('numFish', 'numFish', () => { 
+            foodSignals.forEach(f => f.destroy()); foodSignals = [];
+            polarizationHistory.fill(0); fishes = []; initSwarm(); 
+        });
+        bindSlider('flow', 'flowStrength');
+
+        document.getElementById('btn-feed').addEventListener('click', () => { for(let i=0; i<3; i++) spawnFood(); });
+        
+        document.getElementById('btn-reset').addEventListener('click', () => {
+            foodSignals.forEach(f => f.destroy()); foodSignals = [];
+            polarizationHistory.fill(0); fishes = []; initSwarm(); 
+        });
+
+        // Intervention Toggles
+        document.getElementById('btn-robo').addEventListener('click', function() {
+            isRoboActive = !isRoboActive;
+            roboMesh.visible = isRoboActive;
+            roboMesh.position.set(0,0,0);
+            this.classList.toggle('active-robo', isRoboActive);
+        });
+
+        document.getElementById('btn-pred').addEventListener('click', function() {
+            isPredActive = !isPredActive;
+            predMesh.visible = isPredActive;
+            predMesh.position.set((Math.random()-0.5)*PARAMS.bounds, 0, (Math.random()-0.5)*PARAMS.bounds);
+            this.classList.toggle('active-pred', isPredActive);
+        });
+
+        document.getElementById('btn-whirl').addEventListener('click', function() {
+            isWhirlActive = !isWhirlActive;
+            this.classList.toggle('active-whirl', isWhirlActive);
+        });
+    </script>
+</body>
+</html>
